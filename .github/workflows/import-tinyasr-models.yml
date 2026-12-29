@@ -1,0 +1,153 @@
+
+name: Import TinyASR language models
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  import-models:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Download official runtime models
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          REV="444b8ff30da9237f4b0e9532bf483d158dde40cb"
+          BASE="https://huggingface.co/TelegramMessenger/TinyASR/resolve/${REV}/models"
+
+          mkdir -p dist
+
+          FILES=(
+            am.tzf.gz
+            ar.tzf.gz
+            be.tzf.gz
+            bg-sr-hr-bs-sl-mk.tzf.gz
+            bn.tzf.gz
+            el.tzf.gz
+            en-es-it-pt.tzf.gz
+            en-fa.tzf.gz
+            en-km.tzf.gz
+            en-ru-uk.tzf.gz
+            fa.tzf.gz
+            fr-de.tzf.gz
+            gu-bn-pa-si-or-as.tzf.gz
+            he.tzf.gz
+            hi-mr-ur.tzf.gz
+            hu-fi-et.tzf.gz
+            id-ms.tzf.gz
+            ja.tzf.gz
+            ka-hy.tzf.gz
+            kk-ky.tzf.gz
+            ko.tzf.gz
+            ku.tzf.gz
+            lt-lv.tzf.gz
+            mn.tzf.gz
+            my.tzf.gz
+            nl-sv-no-da-is-af.tzf.gz
+            pl-cs-sk.tzf.gz
+            ro-sq.tzf.gz
+            ta-te-kn-ml.tzf.gz
+            tg.tzf.gz
+            th-lo.tzf.gz
+            tk.tzf.gz
+            tr-az.tzf.gz
+            tt-ba.tzf.gz
+            uz.tzf.gz
+            vi.tzf.gz
+            yue.tzf.gz
+            zh.tzf.gz
+            silero_vad.onnx.gz
+          )
+
+          for FILE in "${FILES[@]}"; do
+            echo "Downloading ${FILE}"
+
+            curl \
+              --fail \
+              --location \
+              --retry 5 \
+              --retry-all-errors \
+              --retry-delay 3 \
+              --connect-timeout 30 \
+              --output "dist/${FILE}" \
+              "${BASE}/${FILE}"
+
+            test -s "dist/${FILE}"
+          done
+
+      - name: Generate SHA256 and manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+
+          folder = Path("dist")
+          assets = []
+
+          for path in sorted(folder.iterdir()):
+              if not path.is_file():
+                  continue
+
+              digest = hashlib.sha256(path.read_bytes()).hexdigest()
+
+              assets.append({
+                  "filename": path.name,
+                  "size_bytes": path.stat().st_size,
+                  "sha256": digest
+              })
+
+          manifest = {
+              "schema_version": 1,
+              "engine": "TinyASR",
+              "source": "TelegramMessenger/TinyASR",
+              "revision": "444b8ff30da9237f4b0e9532bf483d158dde40cb",
+              "assets": assets
+          }
+
+          (folder / "manifest.json").write_text(
+              json.dumps(manifest, indent=2),
+              encoding="utf-8"
+          )
+
+          (folder / "SHA256SUMS.txt").write_text(
+              "".join(
+                  f'{item["sha256"]}  {item["filename"]}\n'
+                  for item in assets
+              ),
+              encoding="utf-8"
+          )
+
+          print(f"Manifest generated for {len(assets)} assets.")
+          PY
+
+      - name: Create draft GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          gh release create tinyasr-models-v1.0.0 \
+            dist/* \
+            --draft \
+            --title "TinyASR Runtime Models v1.0.0" \
+            --notes "Official TinyASR runtime language packs and shared Silero VAD.
+
+          Source: TelegramMessenger/TinyASR
+          Pinned revision: 444b8ff30da9237f4b0e9532bf483d158dde40cb
+
+          Includes 38 ASR language packs and Silero VAD.
+          tinylid is intentionally excluded because automatic language detection is not used.
+          tinypar is excluded because it is not required for the initial voice typing feature.
+
+          SHA-256 checksums and manifest are included."
+
