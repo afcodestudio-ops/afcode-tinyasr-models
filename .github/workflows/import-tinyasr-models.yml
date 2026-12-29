@@ -336,25 +336,27 @@ jobs:
           EOF
 
       # 9. Create draft release
-      - name: Create draft GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Download upstream license and README
         shell: bash
+        env:
+          MODEL_REV: "444b8ff30da9237f4b0e9532bf483d158dde40cb"
         run: |
           set -euo pipefail
 
-          TAG="tinyasr-models-v1.0.0"
-          REPO="${GITHUB_REPOSITORY}"
+          BASE="https://huggingface.co/TelegramMessenger/TinyASR/resolve/${MODEL_REV}"
 
-          echo "Repository: ${REPO}"
-          echo "Release tag: ${TAG}"
+          curl -fL --retry 5 \
+            --output dist/LICENSE \
+            "${BASE}/LICENSE"
 
-          gh release create "$TAG" \
-            dist/* \
-            --repo "$REPO" \
-            --draft \
-            --title "TinyASR Runtime Models v1.0.0" \
-            --notes-file "$RUNNER_TEMP/release-notes.md"
+          curl -fL --retry 5 \
+            --output dist/UPSTREAM_README.md \
+            "${BASE}/README.md"
+
+          test -s dist/LICENSE
+          test -s dist/UPSTREAM_README.md
+
+          echo "Pinned upstream license and README downloaded."
 
           echo "================================"
           echo "Draft Release created successfully"
