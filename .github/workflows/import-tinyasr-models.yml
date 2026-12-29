@@ -336,8 +336,9 @@ jobs:
           EOF
 
 
-      # 9. Create draft GitHub Release using REST API
-      - name: Create and upload GitHub Release
+    
+      # 9. Create and upload draft GitHub Release
+      - name: Create draft GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -346,10 +347,10 @@ jobs:
 
           TAG="tinyasr-models-v1.0.0"
           REPO="${GITHUB_REPOSITORY}"
+          API="https://api.github.com/repos/${REPO}/releases"
 
-          echo "Creating draft release for ${REPO}"
+          echo "Creating release for ${REPO}"
 
-          # Create draft release through GitHub REST API
           jq -n \
             --arg tag "$TAG" \
             --arg target "$GITHUB_SHA" \
@@ -362,35 +363,31 @@ jobs:
               body: $body,
               draft: true,
               prerelease: false
-            }' > "$RUNNER_TEMP/release-payload.json"
+            }' > "$RUNNER_TEMP/release.json"
 
           curl --fail-with-body --silent --show-error \
             --request POST \
-            "https://api.github.com/repos/${REPO}/releases" \
+            "$API" \
             --header "Authorization: Bearer ${GH_TOKEN}" \
             --header "Accept: application/vnd.github+json" \
             --header "X-GitHub-Api-Version: 2022-11-28" \
             --header "Content-Type: application/json" \
-            --data-binary @"$RUNNER_TEMP/release-payload.json" \
+            --data-binary @"$RUNNER_TEMP/release.json" \
             --output "$RUNNER_TEMP/release-response.json"
 
           RELEASE_ID=$(jq -r '.id' "$RUNNER_TEMP/release-response.json")
           UPLOAD_URL=$(jq -r '.upload_url' "$RUNNER_TEMP/release-response.json" | sed 's/{?name,label}//')
 
           if [[ -z "$RELEASE_ID" || "$RELEASE_ID" == "null" || -z "$UPLOAD_URL" ]]; then
-            echo "::error::Failed to create GitHub Release."
+            echo "::error::Release creation failed."
             cat "$RUNNER_TEMP/release-response.json"
             exit 1
           fi
 
-          echo "Release created. ID: ${RELEASE_ID}"
-
-          # Upload all generated assets
           for FILE in dist/*; do
             [[ -f "$FILE" ]] || continue
 
             NAME=$(basename "$FILE")
-
             echo "Uploading ${NAME}"
 
             curl --fail-with-body --silent --show-error \
@@ -405,10 +402,5 @@ jobs:
             echo "Uploaded: ${NAME}"
           done
 
-          echo "================================"
-          echo "Draft Release created successfully"
-          echo "Repository: ${REPO}"
-          echo "Tag: ${TAG}"
+          echo "Draft Release successfully created."
           echo "Release ID: ${RELEASE_ID}"
-          echo "================================"
-
