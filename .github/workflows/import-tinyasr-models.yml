@@ -13,13 +13,34 @@ jobs:
     timeout-minutes: 90
 
     steps:
-      - name: Download official runtime models
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
 
-          REV="444b8ff30da9237f4b0e9532bf483d158dde40cb"
-          BASE="https://huggingface.co/TelegramMessenger/TinyASR/resolve/${REV}/models"
+          TAG="tinyasr-models-v1.0.0"
+
+          if gh release view "$TAG" \
+            --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release $TAG already exists. Delete the old draft before running again."
+            exit 1
+          fi
+
+      - name: Download official TinyASR runtime models
+        shell: bash
+        env:
+          MODEL_REV: "444b8ff30da9237f4b0e9532bf483d158dde40cb"
+        run: |
+          set -euo pipefail
+
+          BASE="https://huggingface.co/TelegramMessenger/TinyASR/resolve/${MODEL_REV}/models"
 
           mkdir -p dist
 
@@ -62,11 +83,15 @@ jobs:
             vi.tzf.gz
             yue.tzf.gz
             zh.tzf.gz
-            silero_vad.onnx.gz
           )
 
+          if [ "${#FILES[@]}" -ne 38 ]; then
+            echo "::error::Expected exactly 38 language packs."
+            exit 1
+          fi
+
           for FILE in "${FILES[@]}"; do
-            echo "Downloading ${FILE}"
+            echo "::group::Downloading ${FILE}"
 
             curl \
               --fail \
@@ -79,10 +104,111 @@ jobs:
               "${BASE}/${FILE}"
 
             test -s "dist/${FILE}"
+            gzip -t "dist/${FILE}"
+
+            echo "Verified: ${FILE}"
+            echo "::endgroup::"
           done
+
+          echo "::group::Downloading Silero VAD"
+
+          curl \
+            --fail \
+            --location \
+            --retry 5 \
+            --retry-all-errors \
+            --retry-delay 3 \
+            --connect-timeout 30 \
+            --output "dist/silero_vad.onnx.gz" \
+            "${BASE}/silero_vad.onnx.gz"
+
+          test -s dist/silero_vad.onnx.gz
+          gzip -t dist/silero_vad.onnx.gz
+
+          echo "::endgroup::"
+
+      - name: Download and verify upstream license
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          LICENSE_URL="https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/LICENSE"
+
+          curl \
+            --fail \
+            --location \
+            --retry 5 \
+            --retry-all-errors \
+            --connect-timeout 30 \
+            --output dist/LICENSE \
+            "$LICENSE_URL"
+
+          test -s dist/LICENSE
+
+          if ! grep -q "Apache License" dist/LICENSE ||
+             ! grep -q "Version 2.0" dist/LICENSE; then
+            echo "::error::Upstream LICENSE is not the expected Apache License 2.0. Distribution stopped."
+            exit 1
+          fi
+
+          echo "Upstream Apache License 2.0 verified."
+
+      - name: Download upstream README
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          curl \
+            --fail \
+            --location \
+            --retry 5 \
+            --retry-all-errors \
+            --connect-timeout 30 \
+            --output dist/UPSTREAM_README.md \
+            "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/README.md"
+
+          test -s dist/UPSTREAM_README.md
+
+      - name: Create source attribution
+        shell: bash
+        env:
+          MODEL_REV: "444b8ff30da9237f4b0e9532bf483d158dde40cb"
+        run: |
+          set -euo pipefail
+
+          cat > dist/SOURCE.txt <<EOF
+          TinyASR Runtime Language Models
+
+          Upstream model repository:
+          https://huggingface.co/TelegramMessenger/TinyASR
+
+          Upstream source code:
+          https://github.com/dkaraush/tinyasr
+
+          Model revision:
+          ${MODEL_REV}
+
+          Model license:
+          Apache License 2.0
+
+          Runtime assets:
+          38 quantized language packs (*.tzf.gz)
+          Silero VAD (silero_vad.onnx.gz)
+
+          tinylid.bin.gz is intentionally excluded.
+          Automatic language identification is not used.
+
+          tinypar.tpar.gz is intentionally excluded.
+          Paragraph segmentation is not required for this release.
+
+          The original upstream LICENSE and README are included.
+          SHA-256 checksums are provided in SHA256SUMS.txt.
+          EOF
 
       - name: Generate SHA256 and manifest
         shell: bash
+        env:
+          MODEL_REV: "444b8ff30da9237f4b0e9532bf483d158dde40cb"
         run: |
           set -euo pipefail
 
@@ -92,62 +218,130 @@ jobs:
           from pathlib import Path
 
           folder = Path("dist")
+
+          model_files = sorted(folder.glob("*.tzf.gz"))
+          vad_files = list(folder.glob("*.onnx.gz"))
+
+          if len(model_files) != 38:
+              raise SystemExit(
+                  f"Expected 38 language packs, found {len(model_files)}"
+              )
+
+          if len(vad_files) != 1:
+              raise SystemExit(
+                  f"Expected 1 VAD file, found {len(vad_files)}"
+              )
+
+          def sha256_file(path):
+              digest = hashlib.sha256()
+              with path.open("rb") as file:
+                  for chunk in iter(lambda: file.read(1024 * 1024), b""):
+                      digest.update(chunk)
+              return digest.hexdigest()
+
           assets = []
 
           for path in sorted(folder.iterdir()):
               if not path.is_file():
                   continue
 
-              digest = hashlib.sha256(path.read_bytes()).hexdigest()
-
               assets.append({
                   "filename": path.name,
                   "size_bytes": path.stat().st_size,
-                  "sha256": digest
+                  "sha256": sha256_file(path)
               })
 
           manifest = {
               "schema_version": 1,
               "engine": "TinyASR",
               "source": "TelegramMessenger/TinyASR",
-              "revision": "444b8ff30da9237f4b0e9532bf483d158dde40cb",
+              "model_revision": "${{ env.MODEL_REV }}",
+              "license": "Apache-2.0",
+              "language_pack_count": len(model_files),
+              "shared_assets": [
+                  "silero_vad.onnx.gz"
+              ],
+              "excluded_assets": [
+                  "tinylid.bin.gz",
+                  "tinypar.tpar.gz"
+              ],
               "assets": assets
           }
 
           (folder / "manifest.json").write_text(
-              json.dumps(manifest, indent=2),
+              json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
               encoding="utf-8"
           )
+
+          checksum_lines = []
+
+          for item in assets:
+              checksum_lines.append(
+                  f'{item["sha256"]}  {item["filename"]}\n'
+              )
 
           (folder / "SHA256SUMS.txt").write_text(
-              "".join(
-                  f'{item["sha256"]}  {item["filename"]}\n'
-                  for item in assets
-              ),
+              "".join(checksum_lines),
               encoding="utf-8"
           )
 
-          print(f"Manifest generated for {len(assets)} assets.")
+          print(f"Language packs: {len(model_files)}")
+          print(f"VAD files: {len(vad_files)}")
+          print(f"Manifest assets: {len(assets)}")
+          print("SHA-256 generation completed.")
           PY
+
+      - name: Prepare release notes
+        shell: bash
+        env:
+          MODEL_REV: "444b8ff30da9237f4b0e9532bf483d158dde40cb"
+        run: |
+          set -euo pipefail
+
+          cat > "$RUNNER_TEMP/release-notes.md" <<EOF
+          ## TinyASR Runtime Models v1.0.0
+
+          Official quantized runtime models from:
+
+          https://huggingface.co/TelegramMessenger/TinyASR
+
+          Upstream model revision:
+          ${MODEL_REV}
+
+          ### Included
+
+          - 38 quantized language packs
+          - Shared Silero VAD model
+          - Upstream LICENSE (Apache 2.0)
+          - Upstream README
+          - Source attribution
+          - Manifest with file sizes and SHA-256 hashes
+          - SHA256SUMS.txt
+
+          ### Excluded
+
+          - tinylid: automatic language identification is not used.
+          - tinypar: paragraph segmentation is not required.
+
+          All model files were checked for valid gzip compression before release.
+          EOF
 
       - name: Create draft GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
           set -euo pipefail
 
-          gh release create tinyasr-models-v1.0.0 \
+          TAG="tinyasr-models-v1.0.0"
+
+          gh release create "$TAG" \
             dist/* \
+            --repo "$GITHUB_REPOSITORY" \
             --draft \
             --title "TinyASR Runtime Models v1.0.0" \
-            --notes "Official TinyASR runtime language packs and shared Silero VAD.
+            --notes-file "$RUNNER_TEMP/release-notes.md"
 
-          Source: TelegramMessenger/TinyASR
-          Pinned revision: 444b8ff30da9237f4b0e9532bf483d158dde40cb
-
-          Includes 38 ASR language packs and Silero VAD.
-          tinylid is intentionally excluded because automatic language detection is not used.
-          tinypar is excluded because it is not required for the initial voice typing feature.
-
-          SHA-256 checksums and manifest are included."
-
+          echo "Draft release created successfully."
+          echo "Repository: ${GITHUB_REPOSITORY}"
+          echo "Tag: ${TAG}"
