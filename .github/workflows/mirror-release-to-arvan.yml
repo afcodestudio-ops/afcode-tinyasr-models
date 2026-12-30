@@ -1,0 +1,39 @@
+
+name: Mirror Release to Arvan
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download existing release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p dist
+          gh release download tinyasr-models-v1.0.0 \
+            --repo "$GITHUB_REPOSITORY" \
+            --dir dist
+
+      - name: Verify downloaded files
+        working-directory: dist
+        run: |
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Upload to Arvan Object Storage
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.ARVAN_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.ARVAN_S3_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ir-thr-at1
+        run: |
+          aws s3 cp dist/ \
+            s3://afcode-models/tinyasr/v1/ \
+            --recursive \
+            --endpoint-url https://s3.ir-thr-at1.arvanstorage.ir \
+            --no-progress
