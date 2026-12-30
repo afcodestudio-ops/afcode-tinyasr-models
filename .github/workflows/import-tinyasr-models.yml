@@ -274,6 +274,8 @@ jobs:
           manifest = {
               "schema_version": 1,
               "engine": "TinyASR",
+              "publisher": "Afcode Studio",
+              "publisher_website": "https://afcodestudio.ir",
               "source": "TelegramMessenger/TinyASR",
               "model_revision": revision,
               "language_pack_count": len(model_files),
